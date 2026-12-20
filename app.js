@@ -1,4 +1,3 @@
-
 /* ACBU website: vanilla JavaScript single-page app.
    Content lives in this browser (localStorage). Member details and compere requests are
    encrypted (AES-GCM + RSA-OAEP); only the admin password can unlock them. */
@@ -139,8 +138,8 @@
       },
       banners: { news: '', projects: '', sports: '', resources: '', leaderboard: '', compere: '', member: '' },
       sports: {
-        scores: [{ id: uid(), sport: 'Cricket', status: 'Upcoming', home: 'Ananda College', away: 'Opponent', homeLogo: '', awayLogo: '', homeScore: '', awayScore: '', winner: 'None', result: '', date: today(), time: '', venue: 'Venue', note: 'Sample fixture. Edit scores, logos and recaps from the admin panel (ACBU Sports).', recap: '' }],
-        posts: [{ id: uid(), sport: 'Rugby', title: 'Sample sports headline', caption: 'Sample sports post. Add match reports, photos and stories from the admin panel.', image: '', link: '', date: today() }]
+        scores: [{ id: uid(), sport: 'Cricket', status: 'Upcoming', home: 'Ananda College', away: 'Opponent', homeLogo: '', awayLogo: '', homeScore: '', awayScore: '', winner: 'None', result: '', date: today(), time: '', venue: 'Venue', note: '', recap: '' }],
+        posts: [{ id: uid(), sport: 'Rugby', title: 'Sample sports headline', caption: '', image: '', link: '', date: today() }]
       },
       news: [{ id: uid(), caption: 'Sample post. Add your latest social media posts from the admin panel.', image: '', link: '', platform: 'Instagram', date: today() }],
       projects: [{ id: uid(), title: 'Sample Project', status: 'Ongoing', description: 'Describe the project, its goals and how members can get involved.', image: '', link: '' }],
@@ -166,6 +165,8 @@
     if (db.site && /^welcome to our community$/i.test(db.site.tagline || '')) db.site.tagline = TAGLINE;
     if (!db.sports) db.sports = defaults().sports;
     delete db.sports.videos;
+    (db.sports.scores || []).forEach(s => { if (/^Sample fixture\./.test(s.note || '')) s.note = ''; });
+    (db.sports.posts || []).forEach(p => { if (/^Sample sports post\./.test(p.caption || '')) p.caption = ''; });
     db.banners = Object.assign(defaults().banners, db.banners || {});
     (db.hero || []).forEach(sl => {
       if (/^(welcome|latest)$/i.test(sl.eyebrow || '')) sl.eyebrow = '';
@@ -301,8 +302,8 @@
 
   const secHead = (eyebrow, title, lead, h = 'h2') => `<div class="sec-head"><div class="eyebrow">${esc(eyebrow)}</div><${h}>${esc(title)}</${h}>${lead ? `<p class="lead">${esc(lead)}</p>` : ''}</div>`;
   const BANNER_KEYS = { news: 'News', projects: 'Projects', sports: 'ACBU Sports', resources: 'ACBU Online Resources', leaderboard: 'CDP Leaderboard', compere: 'Request Comperes', member: 'Member Login' };
-  const pageTop = (eyebrow, title, lead, key) => key
-    ? `<section class="page-banner" ${safeImg(db.banners && db.banners[key]) ? `style="background-image:url('${esc(cssUrl(db.banners[key]))}')"` : ''}><div class="wrap"><h1 class="banner-title">${esc(db.site.tagline || TAGLINE)}</h1></div></section><div class="wrap page-intro">${secHead(eyebrow, title, lead, 'h2')}</div>`
+  const pageTop = (eyebrow, title, lead, key, bt) => key
+    ? `<section class="page-banner ${bt ? '' : 'plain'}" ${safeImg(db.banners && db.banners[key]) ? `style="background-image:url('${esc(cssUrl(db.banners[key]))}')"` : ''}><div class="wrap">${bt ? `<h1 class="banner-title">${esc(bt.title)}</h1>${bt.sub ? `<p class="banner-sub">${esc(bt.sub)}</p>` : ''}` : ''}</div></section>${bt ? '' : `<div class="wrap page-intro">${secHead(eyebrow, title, lead, 'h2')}</div>`}`
     : `<div class="wrap">${secHead(eyebrow, title, lead, 'h1')}</div>`;
   const photo = (src, name) => safeImg(src) ? `<img class="photo" src="${esc(src)}" alt="${esc(name)}" loading="lazy">` : `<div class="photo">${esc(initials(name))}</div>`;
 
@@ -314,7 +315,7 @@
       ${slides.length > 1 ? `<div class="hero-dots-wrap wrap"><div class="hero-dots">${slides.map((s, i) => `<button class="hero-dot ${i === 0 ? 'active' : ''}" data-action="heroGo" data-i="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}</div></div>` : ''}
       ${slides.map((s, i) => `<div class="hero-slide ${i === 0 ? 'active' : ''}" ${safeImg(s.image) ? `style="background-image:url('${esc(cssUrl(s.image))}')"` : ''}>
         <div class="wrap hero-text">${s.eyebrow ? `<div class="eyebrow gold">${esc(s.eyebrow)}</div>` : ''}<h1>${esc(s.title)}</h1>${s.text ? `<p>${esc(s.text)}</p>` : ''}
-        <div class="hero-btns"><a class="btn" href="#news">News</a><a class="btn outline" href="#projects">Our projects</a></div></div></div>`).join('')}
+        <div class="hero-btns"><a class="btn" href="#news">News</a><a class="btn outline" href="#projects">Our projects</a><a class="btn outline" href="#sports">ACBU Sports</a><a class="btn outline" href="#compere">Request Comperes</a></div></div></div>`).join('')}
     </section>`;
 
     const intro = `<section class="sec"><div class="wrap split">
@@ -447,7 +448,7 @@
     const picture = p => safeImg(p.image) ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : esc(initials(p.sport));
     const featHtml = p => `<article class="nf">${wrapLink(p, `<div class="nf-img">${picture(p)}<span class="nf-tag">${esc(p.sport)}</span></div><h3 class="nf-title">${esc(head(p))}</h3>`)}${sub(p) ? `<p class="nf-sub">${esc(sub(p))}</p>` : ''}<div class="nf-meta">${esc(fmtDate(p.date))}</div></article>`;
     const listHtml = p => `<article class="nl">${wrapLink(p, `<div class="nl-img">${picture(p)}</div>`)}<div>${wrapLink(p, `<h4 class="nl-title">${esc(head(p))}</h4>`)}<div class="nf-meta">${esc(p.sport)} · ${esc(fmtDate(p.date))}</div></div></article>`;
-    return pageTop('Sports', 'ACBU Sports', 'Your one stop for all Ananda sports', 'sports') + `<div class="wrap page" style="padding-top:0">
+    return pageTop('Sports', 'ACBU Sports', '', 'sports', { title: 'ACBU Sports', sub: 'Your one stop for all Ananda sports' }) + `<div class="wrap page" style="padding-top:0">
       <section class="latest"><span class="label-box">Latest updates</span>
         ${scores.length ? `<div class="score-strip">${scores.map(scoreCard).join('')}</div>` : ''}
         ${feat.length ? `<div class="feat-grid">${feat.map(featHtml).join('')}</div>` : ''}
