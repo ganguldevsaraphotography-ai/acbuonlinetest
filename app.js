@@ -259,7 +259,6 @@
 
   function updateBrand() {
     $('#brandName').textContent = db.site.name;
-    $('#brandMark').textContent = (db.site.name || 'A').trim()[0] || 'A';
     $('#brandTag').textContent = db.site.tagline || '';
     $('#footName').textContent = db.site.name;
     $('#footContact').innerHTML = db.site.contactEmail ? `Contact: <a href="mailto:${esc(db.site.contactEmail)}">${esc(db.site.contactEmail)}</a>` : '';
@@ -302,8 +301,8 @@
 
   const secHead = (eyebrow, title, lead, h = 'h2') => `<div class="sec-head"><div class="eyebrow">${esc(eyebrow)}</div><${h}>${esc(title)}</${h}>${lead ? `<p class="lead">${esc(lead)}</p>` : ''}</div>`;
   const BANNER_KEYS = { news: 'News', projects: 'Projects', sports: 'ACBU Sports', resources: 'ACBU Online Resources', leaderboard: 'CDP Leaderboard', compere: 'Request Comperes', member: 'Member Login' };
-  const pageTop = (eyebrow, title, lead, key, bt) => key
-    ? `<section class="page-banner ${bt ? '' : 'plain'}" ${safeImg(db.banners && db.banners[key]) ? `style="background-image:url('${esc(cssUrl(db.banners[key]))}')"` : ''}><div class="wrap">${bt ? `<h1 class="banner-title">${esc(bt.title)}</h1>${bt.sub ? `<p class="banner-sub">${esc(bt.sub)}</p>` : ''}` : ''}</div></section>${bt ? '' : `<div class="wrap page-intro">${secHead(eyebrow, title, lead, 'h2')}</div>`}`
+  const pageTop = (eyebrow, title, lead, key, bt0) => key
+    ? ((bt) => `<section class="page-banner ${bt ? '' : 'plain'}" ${safeImg(db.banners && db.banners[key]) ? `style="background-image:url('${esc(cssUrl(db.banners[key]))}')"` : ''}><div class="wrap">${bt ? `<h1 class="banner-title">${esc(bt.title)}</h1>${bt.sub ? `<p class="banner-sub">${esc(bt.sub)}</p>` : ''}` : ''}</div></section>${bt ? '' : `<div class="wrap page-intro">${secHead(eyebrow, title, lead, 'h2')}</div>`}`)(bt0 || { title: BANNER_KEYS[key] || title, sub: lead || (BANNER_KEYS[key] && BANNER_KEYS[key] !== title ? title : '') })
     : `<div class="wrap">${secHead(eyebrow, title, lead, 'h1')}</div>`;
   const photo = (src, name) => safeImg(src) ? `<img class="photo" src="${esc(src)}" alt="${esc(name)}" loading="lazy">` : `<div class="photo">${esc(initials(name))}</div>`;
 
@@ -320,7 +319,7 @@
 
     const intro = `<section class="sec"><div class="wrap split">
       <div class="collage">${[1, 2, 3].map(n => `<div class="ph ph${n}" ${safeImg(a['photo' + n]) ? `style="background-image:url('${esc(cssUrl(a['photo' + n]))}')"` : ''}>${safeImg(a['photo' + n]) ? '' : 'Photo ' + n}</div>`).join('')}</div>
-      <div><div class="eyebrow">Introduction</div><h2>${esc(a.introTitle)}</h2><div class="prose">${esc(a.intro)}</div>${a.quote ? `<blockquote>${esc(a.quote)}</blockquote>` : ''}</div>
+      <div><div class="eyebrow">What is ACBU</div><h2>${esc(a.introTitle)}</h2><div class="prose">${esc(a.intro)}</div>${a.quote ? `<blockquote>${esc(a.quote)}</blockquote>` : ''}</div>
     </div></section>`;
 
     const stats = a.stats.length ? `<section class="band"><div class="wrap stats">${a.stats.map(s => `<div class="stat"><b>${esc(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div></section>` : '';
