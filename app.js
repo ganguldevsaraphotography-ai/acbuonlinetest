@@ -1,5 +1,6 @@
 /* ACBU website: vanilla JavaScript single-page app.
-   Content lives in this browser (localStorage). Member details and compere requests are
+   Content is shared through Firebase (see firebase-config.js); without it the site falls back to
+   this browser (localStorage). Member details and compere requests are
    encrypted (AES-GCM + RSA-OAEP); only the admin password can unlock them. */
 (() => {
   'use strict';
@@ -10,6 +11,8 @@
   const DEFAULT_ADMIN_PASSWORD = 'admin@acbu'; // change under Admin > Settings straight away
   const ITER = 150000;
   const TAGLINE = 'The Broadcasting Unit of Ananda College';
+  const DEFAULT_VISION = 'To be the leading school-based media unit in Sri Lanka, inspiring young voices to inform, entertain and lead with integrity.';
+  const DEFAULT_MISSION = 'To train Anandians in broadcasting, announcing and media production, and to serve the school and the wider community through quality, ethical and creative programming.';
 
   const $ = (s, r = document) => r.querySelector(s);
   const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -112,6 +115,132 @@
     return hex(await crypto.subtle.digest('SHA-256', enc.encode(db.crypto.emailSalt + '::' + String(email).trim().toLowerCase())));
   }
 
+/* ---------- Firebase (shared online storage) ---------- */
+  const FB_CFG = window.ACBU_FIREBASE || {};
+  const FB_ON = !!(FB_CFG.apiKey && FB_CFG.projectId);
+  const FB_VER = '10.12.2';
+  let fb = null, remoteOk = false, lastStamp = 0;
+  async function fbInit() {
+    if (fb || !FB_ON) return fb;
+    const base = `https://www.gstatic.com/firebasejs/${FB_VER}/`;
+    const [appM, authM, fsM] = await Promise.all([import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js')]);
+    const app = appM.initializeApp(FB_CFG);
+    fb = { a: authM, f: fsM, auth: authM.getAuth(app), db: fsM.getFirestore(app) };
+    return fb;
+  }
+  const fdoc = (c, id) => fb.f.doc(fb.db, c, id);
+
+  // small image cache so repeat visitors do not re-download photos
+  const idb = (() => {
+    let p;
+    const open = () => p || (p = new Promise((res, rej) => { const r = indexedDB.open('acbu_cache', 1); r.onupgradeneeded = () => r.result.createObjectStore('img'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+    return {
+      async get(k) { try { const d = await open(); return await new Promise(res => { const q = d.transaction('img').objectStore('img').get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(undefined); }); } catch { return undefined; } },
+      async set(k, v) { try { const d = await open(); d.transaction('img', 'readwrite').objectStore('img').put(v, k); } catch { /* cache only */ } }
+    };
+  })();
+
+  async function walk(o, fn) {
+    const keys = Array.isArray(o) ? o.map((_, i) => i) : Object.keys(o);
+    for (const k of keys) {
+      const v = o[k];
+      if (typeof v === 'string') o[k] = await fn(v);
+      else if (v && typeof v === 'object') await walk(v, fn);
+    }
+  }
+  const imgHash = async s => hex(await crypto.subtle.digest('SHA-256', enc.encode(s))).slice(0, 40);
+  const IMG_REF = /^img:[0-9a-f]{40}$/;
+  const publicCopy = () => { const { members, requests, crypto: _c, ...pub } = db; return JSON.parse(JSON.stringify(pub)); };
+
+  // Photos are stored one per document and the page text points to them by hash (Firestore documents max out at 1 MB).
+  async function pushPublic() {
+    if (!FB_ON || !fb || !isAdmin()) return;
+    if (!remoteOk) throw new Error('Site content did not load from the server. Refresh the page and try again.');
+    const pub = publicCopy();
+    await walk(pub, async s => {
+      if (!/^data:image\//.test(s)) return s;
+      if (s.length > 950000) throw new Error('One of the photos is too large. Please upload a smaller one.');
+      const h = await imgHash(s);
+      if ((await idb.get(h)) === undefined) { await fb.f.setDoc(fdoc('images', h), { d: s }); idb.set(h, s); }
+      return 'img:' + h;
+    });
+    lastStamp = Date.now();
+    await fb.f.setDoc(fdoc('site', 'content'), { json: JSON.stringify(pub), updated: lastStamp });
+  }
+  let pushT, pushBusy = false, pushAgain = false;
+  function schedulePush() { if (FB_ON && isAdmin()) { clearTimeout(pushT); pushT = setTimeout(runPush, 1200); } }
+  async function runPush() {
+    if (pushBusy) { pushAgain = true; return; }
+    pushBusy = true;
+    try { await pushPublic(); toast('Saved online'); }
+    catch (err) { console.error(err); toast('Could not save online: ' + (err.message || err.code)); }
+    pushBusy = false;
+    if (pushAgain) { pushAgain = false; schedulePush(); }
+  }
+  async function applyContent(json) {
+    const pub = JSON.parse(json);
+    const refs = new Set();
+    await walk(pub, async s => { if (IMG_REF.test(s)) refs.add(s.slice(4)); return s; });
+    const imgs = {};
+    await Promise.all([...refs].map(async h => {
+      let d = await idb.get(h);
+      if (d === undefined) {
+        try { const s = await fb.f.getDoc(fdoc('images', h)); d = s.exists() ? s.data().d : ''; if (d) idb.set(h, d); } catch { d = ''; }
+      }
+      imgs[h] = d || '';
+    }));
+    await walk(pub, async s => IMG_REF.test(s) ? imgs[s.slice(4)] : s);
+    const keep = { members: db.members || [], requests: db.requests || [], crypto: db.crypto || null };
+    db = Object.assign(defaults(), pub, keep);
+    migrate();
+  }
+  async function publishCrypto() {
+    const c = db.crypto;
+    await fb.f.setDoc(fdoc('site', 'crypto'), { v: c.v, pub: c.pub, emailSalt: c.emailSalt });
+    await fb.f.setDoc(fdoc('private', 'crypto'), { salt: c.salt, wrapped: c.wrapped });
+  }
+  async function loadAdminData() {
+    const { getDocs, collection } = fb.f;
+    const [ms, rs] = await Promise.all([getDocs(collection(fb.db, 'members')), getDocs(collection(fb.db, 'requests'))]);
+    db.members = ms.docs.map(x => ({ ...x.data(), id: x.id }));
+    db.requests = rs.docs.map(x => ({ ...x.data(), id: x.id }));
+  }
+  async function remote(op, col, id, data) {
+    if (!FB_ON) return true;
+    try { const r = fdoc(col, id); if (op === 'update') await fb.f.updateDoc(r, data); else await fb.f.deleteDoc(r); return true; }
+    catch (err) { console.error(err); toast('Could not save online. Unlock the admin panel again and retry.'); return false; }
+  }
+  async function initRemote() {
+    db = defaults(); db.members = []; db.requests = []; db.crypto = null;
+    try {
+      await Promise.race([(async () => {
+        await fbInit();
+        const [cs, ks] = await Promise.all([fb.f.getDoc(fdoc('site', 'content')), fb.f.getDoc(fdoc('site', 'crypto'))]);
+        if (ks.exists()) db.crypto = Object.assign({ defaultPw: false }, ks.data());
+        if (cs.exists()) { lastStamp = cs.data().updated || 0; await applyContent(cs.data().json); } else migrate();
+        remoteOk = true;
+      })(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 9000))]);
+      startLive();
+    } catch (err) { console.error(err); migrate(); toast('Could not reach the server. Showing the default content.'); }
+    try {
+      const s = JSON.parse(sessionStorage.getItem(SESSION_KEY));
+      if (s && remoteOk) { const snap = await fb.f.getDoc(fdoc('members', s.id)); if (!snap.exists() || snap.data().status !== 'approved') sessionStorage.removeItem(SESSION_KEY); }
+    } catch { sessionStorage.removeItem(SESSION_KEY); }
+  }
+  // visitors see new scores and posts within seconds, without refreshing
+  function startLive() {
+    fb.f.onSnapshot(fdoc('site', 'content'), async snap => {
+      if (!snap.exists() || snap.metadata.hasPendingWrites || isAdmin()) return;
+      const st = snap.data().updated || 0;
+      if (st === lastStamp) return;
+      lastStamp = st;
+      try { await applyContent(snap.data().json); } catch (err) { return console.error(err); }
+      const ae = document.activeElement;
+      if (ae && app.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+      rerender();
+    }, err => console.error(err));
+  }
+
   /* ---------- Data ---------- */
   function defaults() {
     return {
@@ -122,9 +251,11 @@
       ],
       about: {
         introTitle: 'Our story',
+        vision: DEFAULT_VISION,
+        mission: DEFAULT_MISSION,
         intro: 'This is sample text. Replace it from the admin panel with your introduction to ACBU: who you are, what you stand for and what members can expect.',
         quote: '“Replace this with the ACBU motto or a favourite line.”',
-        photo1: '', photo2: '', photo3: '',
+        photo1: '', photo2: '', photo3: '', photo4: '',
         historyText: 'Replace this with the story of how ACBU began and how it has grown over the years. Write it as ordinary paragraphs. No bullets or timeline needed.',
         stats: [
           { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }
@@ -158,6 +289,7 @@
   const adminCache = { members: [], requests: [] };
 
   function save() {
+    if (FB_ON) { schedulePush(); return true; }
     try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
     catch { toast('Storage is full. Remove some images or export a backup.'); return false; }
   }
@@ -186,9 +318,13 @@
     if (a.photo1 === undefined) a.photo1 = a.introImage || '';
     if (a.photo2 === undefined) a.photo2 = '';
     if (a.photo3 === undefined) a.photo3 = '';
+    if (a.photo4 === undefined) a.photo4 = '';
     delete a.introImage;
+    if (a.vision === undefined) a.vision = DEFAULT_VISION;
+    if (a.mission === undefined) a.mission = DEFAULT_MISSION;
   }
   async function init() {
+    if (FB_ON) return initRemote();
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
     if (!db || !db.crypto) {
       db = Object.assign(defaults(), db && db.about ? db : {});
@@ -204,13 +340,14 @@
   function member() {
     try {
       const s = JSON.parse(sessionStorage.getItem(SESSION_KEY));
-      const m = s && db.members.find(x => x.id === s.id && x.status === 'approved');
+      const m = FB_ON ? (s && s.id ? { id: s.id } : null) : s && db.members.find(x => x.id === s.id && x.status === 'approved');
       return m ? { id: m.id, name: s.name } : null;
     } catch { return null; }
   }
   const isAdmin = () => !!adminPriv;
 
   async function loadAdminCache() {
+    if (FB_ON && ['members', 'requests'].includes(state.adminTab)) { try { await loadAdminData(); } catch (err) { console.error(err); } }
     const open = async rec => { try { return await hybridOpen(adminPriv, rec); } catch { return null; } };
     adminCache.members = await Promise.all(db.members.map(async m => ({ m, p: await open(m.profile) })));
     adminCache.requests = await Promise.all(db.requests.map(async r => ({ r, p: await open(r.enc) })));
@@ -317,23 +454,23 @@
         <div class="hero-btns"><a class="btn" href="#news">News</a><a class="btn outline" href="#projects">Our projects</a><a class="btn outline" href="#sports">ACBU Sports</a><a class="btn outline" href="#compere">Request Comperes</a></div></div></div>`).join('')}
     </section>`;
 
-    const intro = `<section class="sec"><div class="wrap split">
-      <div class="collage">${[1, 2, 3].map(n => `<div class="ph ph${n}" ${safeImg(a['photo' + n]) ? `style="background-image:url('${esc(cssUrl(a['photo' + n]))}')"` : ''}>${safeImg(a['photo' + n]) ? '' : 'Photo ' + n}</div>`).join('')}</div>
+    const intro = `<section class="sec"><div class="wrap split intro-split">
+      <div class="collage">${[1, 2, 3, 4].map(n => `<div class="ph ph${n}" ${safeImg(a['photo' + n]) ? `style="background-image:url('${esc(cssUrl(a['photo' + n]))}')"` : ''}>${safeImg(a['photo' + n]) ? '' : 'Photo ' + n}</div>`).join('')}</div>
       <div><div class="eyebrow">What is ACBU</div><h2>${esc(a.introTitle)}</h2><div class="prose">${esc(a.intro)}</div>${a.quote ? `<blockquote>${esc(a.quote)}</blockquote>` : ''}</div>
     </div></section>`;
 
-    const stats = a.stats.length ? `<section class="band"><div class="wrap stats">${a.stats.map(s => `<div class="stat"><b>${esc(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div></section>` : '';
+    const vm = (a.vision || a.mission) ? `<section class="sec vm-sec"><div class="wrap"><div class="vm-grid">${[['Our vision', a.vision], ['Our mission', a.mission]].filter(x => x[1]).map(x => `<div class="vm-card"><div class="vm-label">${x[0]}</div><p>${esc(x[1])}</p></div>`).join('')}</div></div></section>` : '';
 
     const history = `<section class="sec"><div class="wrap">${secHead('History', 'How we got here')}
       ${a.historyText ? `<div class="prose history-text">${esc(a.historyText)}</div>` : '<div class="empty">History coming soon.</div>'}</div></section>`;
 
     const masters = `<section class="sec" style="background:#fff"><div class="wrap">${secHead('Guidance', 'Masters in charge')}
-      ${a.masters.length ? `<div class="grid">${a.masters.map(m => `<div class="person">${photo(m.photo, m.name)}<h3>${esc(m.name)}</h3><div class="role">${esc(m.role)}</div><p>${esc(m.bio)}</p></div>`).join('')}</div>` : '<div class="empty">No masters listed yet.</div>'}</div></section>`;
+      ${a.masters.length ? `<div class="grid people-row masters-row">${a.masters.map(m => `<div class="person">${photo(m.photo, m.name)}<h3>${esc(m.name)}</h3><div class="role">${esc(m.role)}</div><p>${esc(m.bio)}</p></div>`).join('')}</div>` : '<div class="empty">No masters listed yet.</div>'}</div></section>`;
 
     const officials = `<section class="sec"><div class="wrap">${secHead('Leadership', 'Board of officials')}
-      ${a.officials.length ? `<div class="grid">${a.officials.map(m => `<div class="person">${photo(m.photo, m.name)}<h3>${esc(m.name)}</h3><div class="role">${esc(m.role)}</div></div>`).join('')}</div>` : '<div class="empty">No officials listed yet.</div>'}</div></section>`;
+      ${a.officials.length ? `<div class="grid people-row officials-row">${a.officials.map(m => `<div class="person">${photo(m.photo, m.name)}<h3>${esc(m.name)}</h3><div class="role">${esc(m.role)}</div></div>`).join('')}</div>` : '<div class="empty">No officials listed yet.</div>'}</div></section>`;
 
-    return hero + intro + stats + history + masters + officials;
+    return hero + intro + vm + history + masters + officials;
   }
 
   function viewNews() {
@@ -477,7 +614,6 @@
     hero: [{ path: 'hero', title: 'Home banner slides', noun: 'Slide', blank: () => ({ eyebrow: '', title: '', text: '', image: '' }), label: 'title',
       fields: [{ k: 'eyebrow', l: 'Small heading above title' }, { k: 'title', l: 'Title' }, { k: 'text', l: 'Text', t: 'textarea' }, { k: 'image', l: 'Background photo', t: 'image' }] }],
     about: [
-      { path: 'about.stats', title: 'Numbers band', noun: 'Number', blank: () => ({ value: '', label: '' }), label: 'label', fields: [{ k: 'value', l: 'Number (e.g. 80+)' }, { k: 'label', l: 'Label' }] },
       { path: 'about.masters', title: 'Masters in charge', noun: 'Master', blank: () => ({ name: '', role: 'Master in Charge', bio: '', photo: '' }), label: 'name',
         fields: [{ k: 'name', l: 'Name' }, { k: 'role', l: 'Role' }, { k: 'bio', l: 'Short bio', t: 'textarea' }, { k: 'photo', l: 'Photo', t: 'image' }] },
       { path: 'about.officials', title: 'Board of officials', noun: 'Official', blank: () => ({ name: '', role: '', photo: '' }), label: 'name',
@@ -553,7 +689,9 @@
         ${fieldHtml('about.introTitle', undefined, { l: 'Heading' }, db.about.introTitle)}
         ${fieldHtml('about.quote', undefined, { l: 'Highlighted quote / motto' }, db.about.quote)}
         ${fieldHtml('about.intro', undefined, { l: 'Introduction to ACBU', t: 'textarea', rows: 8 }, db.about.intro)}
-        ${[1, 2, 3].map(n => fieldHtml('about.photo' + n, undefined, { l: 'About photo ' + n, t: 'image' }, db.about['photo' + n])).join('')}
+        ${fieldHtml('about.vision', undefined, { l: 'Vision of ACBU', t: 'textarea', rows: 3 }, db.about.vision)}
+        ${fieldHtml('about.mission', undefined, { l: 'Mission of ACBU', t: 'textarea', rows: 4 }, db.about.mission)}
+        ${[1, 2, 3, 4].map(n => fieldHtml('about.photo' + n, undefined, { l: 'About photo ' + n, t: 'image' }, db.about['photo' + n])).join('')}
         ${fieldHtml('about.historyText', undefined, { l: 'History (plain text, use blank lines for paragraphs)', t: 'textarea', rows: 10 }, db.about.historyText)}</div></div>` + sections.about.map(listEditor).join('');
     } else if (sections[t]) {
       body = sections[t].map(listEditor).join('');
@@ -595,7 +733,7 @@
           <label class="fld"><span>New password (min 8)</span><input type="password" name="next" minlength="8" required></label></div>
           <button class="btn dark" type="submit">Update password</button><div class="form-msg" id="passMsg"></div></form></div>
       <div class="a-section card"><h2>Backup</h2>
-        <p class="muted">Everything lives in this browser. Export regularly. Backups keep member data encrypted.</p>
+        <p class="muted">${FB_ON ? 'Site content is stored online and shown to every visitor. Export a copy now and then. Backups keep member data encrypted.' : 'Everything lives in this browser. Export regularly. Backups keep member data encrypted.'}</p>
         <div class="actions" style="justify-content:flex-start">
           <button class="btn maroon" data-action="export">Export backup (.json)</button>
           <label class="btn ghost" style="cursor:pointer">Import backup<input type="file" accept="application/json" data-import hidden></label>
@@ -603,7 +741,7 @@
     }
 
     return pageTop('Restricted', 'Admin panel', 'Edit everything shown on the site. Changes save automatically.') + `<div class="wrap page" style="padding-top:0">
-      ${db.crypto.defaultPw ? `<div class="note"><b>Change the default admin password now</b> (Settings tab). Anyone who knows the default could unlock the encrypted data.</div>` : ''}
+      ${db.crypto && db.crypto.defaultPw ? `<div class="note"><b>Change the default admin password now</b> (Settings tab). Anyone who knows the default could unlock the encrypted data.</div>` : ''}
       <div class="admin-tabs">${ADMIN_TABS.map(([k, l]) => `<button class="pill ${t === k ? 'active' : ''}" data-action="adminTab" data-tab="${k}">${l}${(k === 'members' && pendingM) ? ` (${pendingM})` : ''}${(k === 'requests' && pendingR) ? ` (${pendingR})` : ''}</button>`).join('')}
         <button class="pill" data-action="adminlogout" style="margin-left:auto">Lock &amp; log out</button></div>${body}</div>`;
   }
@@ -620,7 +758,7 @@
       case 'adminTab': state.adminTab = b.dataset.tab; rerender(); break;
       case 'heroGo': clearInterval(heroTimer); setHero(i); break;
       case 'logout': sessionStorage.removeItem(SESSION_KEY); toast('Logged out'); if (currentRoute() === 'member') { e.preventDefault(); } else { location.hash = '#member'; } rerender(); break;
-      case 'adminlogout': adminPriv = null; adminCache.members = []; adminCache.requests = []; toast('Admin locked'); location.hash = '#about'; rerender(); break;
+      case 'adminlogout': adminPriv = null; if (FB_ON && fb) fb.a.signOut(fb.auth).catch(() => {}); db.members = FB_ON ? [] : db.members; db.requests = FB_ON ? [] : db.requests; adminCache.members = []; adminCache.requests = []; toast('Admin locked'); location.hash = '#about'; rerender(); break;
       case 'add': {
         const s = Object.values(sections).flat().find(x => x.path === path);
         const list = get(path); s.front ? list.unshift(s.blank()) : list.push(s.blank());
@@ -634,11 +772,11 @@
       }
       case 'mApprove': case 'mReject': {
         const m = db.members.find(x => x.id === id);
-        if (m) { m.status = a === 'mApprove' ? 'approved' : 'rejected'; save(); toast(a === 'mApprove' ? 'Member approved' : 'Member access removed'); rerender(); }
+        if (m) { m.status = a === 'mApprove' ? 'approved' : 'rejected'; if (!(await remote('update', 'members', id, { status: m.status }))) return; if (!FB_ON) save(); toast(a === 'mApprove' ? 'Member approved' : 'Member access removed'); rerender(); }
         break;
       }
-      case 'mDel': if (confirm('Remove this member permanently?')) { db.members = db.members.filter(x => x.id !== id); save(); rerender(); } break;
-      case 'rDel': if (confirm('Delete this request permanently?')) { db.requests = db.requests.filter(x => x.id !== id); save(); rerender(); } break;
+      case 'mDel': if (confirm('Remove this member permanently?')) { if (!(await remote('delete', 'members', id))) return; db.members = db.members.filter(x => x.id !== id); if (!FB_ON) save(); rerender(); } break;
+      case 'rDel': if (confirm('Delete this request permanently?')) { if (!(await remote('delete', 'requests', id))) return; db.requests = db.requests.filter(x => x.id !== id); if (!FB_ON) save(); rerender(); } break;
       case 'export': {
         const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
         const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `acbu-backup-${today()}.json`; link.click();
@@ -646,6 +784,12 @@
         break;
       }
       case 'reset':
+        if (FB_ON) {
+          if (confirm('Reset all site content to the sample data? Members, requests and the admin password are kept.')) {
+            db = Object.assign(defaults(), { members: db.members, requests: db.requests, crypto: db.crypto }); save(); toast('Content reset'); rerender();
+          }
+          break;
+        }
         if (confirm('Reset ALL content, members and requests to the sample data? The admin password returns to the default.')) {
           db = defaults(); await setupCrypto(DEFAULT_ADMIN_PASSWORD); adminPriv = null; save();
           sessionStorage.removeItem(SESSION_KEY); toast('Reset complete'); location.hash = '#about'; rerender();
@@ -668,7 +812,7 @@
     const t = e.target;
     if (t.dataset.rstatus) {
       const r = db.requests.find(x => x.id === t.dataset.rstatus);
-      if (r) { r.status = t.value; save(); }
+      if (r) { r.status = t.value; if (FB_ON) await remote('update', 'requests', r.id, { status: r.status }); else save(); }
       return;
     }
     if (t.dataset.path && t.tagName === 'SELECT' && t.dataset.i !== undefined) { rerender(); return; }
@@ -683,7 +827,8 @@
     if (t.dataset.import !== undefined && t.files && t.files[0]) {
       try {
         const data = JSON.parse(await t.files[0].text());
-        if (!data.site || !data.about || !data.crypto) throw new Error('bad');
+        if (!data.site || !data.about || (!FB_ON && !data.crypto)) throw new Error('bad');
+        if (FB_ON) { db = Object.assign(defaults(), data, { members: db.members, requests: db.requests, crypto: db.crypto }); migrate(); save(); toast('Backup imported and published'); rerender(); return; }
         db = Object.assign(defaults(), data); migrate(); pubKeyCache = null; adminPriv = null; save();
         toast('Backup imported. Log in again with that backup\'s admin password.'); location.hash = '#about'; rerender();
       } catch { toast('That file is not a valid ACBU backup'); }
@@ -697,31 +842,35 @@
     const d = Object.fromEntries(new FormData(f));
     const msg = (id, text, ok) => { const m = $('#' + id); if (m) { m.textContent = text; m.className = 'form-msg ' + (ok ? 'ok' : 'bad'); } };
     if (!HAS_CRYPTO) return msg({ compere: 'compereMsg', signup: 'signupMsg', login: 'loginMsg' }[f.dataset.form] || 'authMsg', 'Encryption is unavailable. Open the site over https:// or http://localhost.', false);
+    if (FB_ON && f.dataset.form !== 'adminlogin' && f.dataset.form !== 'adminpass' && (!remoteOk || !db.crypto)) return msg({ compere: 'compereMsg', signup: 'signupMsg', login: 'loginMsg' }[f.dataset.form] || 'authMsg', 'This is not available yet. Please try again later.', false);
     const btn = f.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
     try {
       switch (f.dataset.form) {
         case 'compere': {
           const { name, email, phone, event, type, language, date, time, venue, notes } = d;
-          db.requests.push({ id: uid(), status: 'Pending', created: today(), enc: await hybridSeal({ name, email, phone, event, type, language, date, time, venue, notes }) });
-          if (save()) { f.reset(); msg('compereMsg', 'Thank you! Your request has been received and encrypted. We will contact you soon.', true); }
+          const rec = { status: 'Pending', created: today(), enc: await hybridSeal({ name, email, phone, event, type, language, date, time, venue, notes }) };
+          if (FB_ON) await fb.f.addDoc(fb.f.collection(fb.db, 'requests'), rec); else db.requests.push({ id: uid(), ...rec });
+          if (FB_ON || save()) { f.reset(); msg('compereMsg', 'Thank you! Your request has been received and encrypted. We will contact you soon.', true); }
           break;
         }
         case 'signup': {
           const eid = await emailId(d.email);
-          if (db.members.some(m => m.emailId === eid)) return msg('signupMsg', 'An account with that email already exists.', false);
+          if (FB_ON ? (await fb.f.getDoc(fdoc('members', eid))).exists() : db.members.some(m => m.emailId === eid)) return msg('signupMsg', 'An account with that email already exists.', false);
           const salt = rand(16), salt2 = rand(16);
-          db.members.push({
-            id: uid(), emailId: eid, status: 'pending', joined: today(),
+          const mrec = {
+            id: FB_ON ? eid : uid(), emailId: eid, status: 'pending', joined: today(),
             salt: b64(salt), verifier: await pwVerifier(d.password, salt),
             salt2: b64(salt2), self: await aesSeal(await pwKey(d.password, salt2), { name: d.name.trim() }),
             profile: await hybridSeal({ name: d.name.trim(), email: d.email.trim().toLowerCase() })
-          });
-          if (save()) { f.reset(); msg('signupMsg', 'Request sent! An admin must approve your account before you can log in.', true); }
+          };
+          if (FB_ON) await fb.f.setDoc(fdoc('members', eid), mrec); else db.members.push(mrec);
+          if (FB_ON || save()) { f.reset(); msg('signupMsg', 'Request sent! An admin must approve your account before you can log in.', true); }
           break;
         }
         case 'login': {
           const eid = await emailId(d.email);
-          const found = db.members.find(x => x.emailId === eid);
+          let found = null;
+          if (FB_ON) { const snap = await fb.f.getDoc(fdoc('members', eid)); found = snap.exists() ? { ...snap.data(), id: snap.id } : null; } else found = db.members.find(x => x.emailId === eid);
           if (!found || found.verifier !== await pwVerifier(d.password, unb64(found.salt))) return msg('loginMsg', 'Incorrect email or password.', false);
           if (found.status === 'pending') return msg('loginMsg', 'Your account is awaiting admin approval.', false);
           if (found.status !== 'approved') return msg('loginMsg', 'This membership was not approved. Please contact ACBU.', false);
@@ -730,14 +879,27 @@
           toast('Welcome, ' + self.name); await rerender(); break;
         }
         case 'adminlogin':
-          if (!(await unlockAdmin(d.password))) return msg('authMsg', 'Incorrect password.', false);
+          if (FB_ON) {
+            if (!remoteOk) return msg('authMsg', 'The server could not be reached. Refresh the page and try again.', false);
+            try { await fb.a.signInWithEmailAndPassword(fb.auth, FB_CFG.adminEmail, d.password); }
+            catch (err) { console.error(err); return msg('authMsg', 'Incorrect password.', false); }
+            const ps = await fb.f.getDoc(fdoc('private', 'crypto'));
+            if (!ps.exists()) { await setupCrypto(d.password); db.crypto.defaultPw = false; await publishCrypto(); }
+            else { db.crypto = Object.assign({ defaultPw: false }, db.crypto || {}, ps.data()); pubKeyCache = null; }
+            if (!(await unlockAdmin(d.password))) return msg('authMsg', 'Incorrect password.', false);
+            await loadAdminData();
+          } else if (!(await unlockAdmin(d.password))) return msg('authMsg', 'Incorrect password.', false);
           toast('Admin unlocked'); await rerender(); break;
         case 'adminpass': {
           if (!(await unlockAdmin(d.old))) return msg('passMsg', 'Current password is incorrect.', false);
           const privJwk = await aesOpen(await pwKey(d.old, unb64(db.crypto.salt)), db.crypto.wrapped);
           const salt = rand(16);
+          if (FB_ON) {
+            await fb.a.reauthenticateWithCredential(fb.auth.currentUser, fb.a.EmailAuthProvider.credential(FB_CFG.adminEmail, d.old));
+            await fb.a.updatePassword(fb.auth.currentUser, d.next);
+          }
           db.crypto.salt = b64(salt); db.crypto.wrapped = await aesSeal(await pwKey(d.next, salt), privJwk); db.crypto.defaultPw = false;
-          save(); f.reset(); msg('passMsg', 'Password updated.', true); break;
+          if (FB_ON) await publishCrypto(); else save(); f.reset(); msg('passMsg', 'Password updated.', true); break;
         }
       }
     } catch (err) {
