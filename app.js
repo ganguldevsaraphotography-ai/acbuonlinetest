@@ -1,3 +1,4 @@
+
 /* ACBU website: vanilla JavaScript single-page app.
    Content lives in this browser (localStorage). Member details and compere requests are
    encrypted (AES-GCM + RSA-OAEP); only the admin password can unlock them. */
@@ -9,6 +10,7 @@
   const SESSION_KEY = 'acbu_member_session';
   const DEFAULT_ADMIN_PASSWORD = 'admin@acbu'; // change under Admin > Settings straight away
   const ITER = 150000;
+  const TAGLINE = 'The Broadcasting Unit of Ananda College';
 
   const $ = (s, r = document) => r.querySelector(s);
   const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -27,7 +29,7 @@
     clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 3000);
   }
 
-  function fileToDataUrl(file, max = 1200) {
+  function fileToDataUrl(file, max = 1200, png = false) {
     return new Promise((resolve, reject) => {
       const r = new FileReader();
       r.onload = () => {
@@ -36,8 +38,10 @@
           const s = Math.min(1, max / Math.max(img.width, img.height));
           const c = document.createElement('canvas');
           c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-          c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-          resolve(c.toDataURL('image/jpeg', 0.82));
+          const ctx = c.getContext('2d');
+          if (!png) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); }
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          resolve(png ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82));
         };
         img.onerror = reject; img.src = r.result;
       };
@@ -112,22 +116,19 @@
   /* ---------- Data ---------- */
   function defaults() {
     return {
-      site: { name: 'ACBU', tagline: 'Welcome to our community', contactEmail: '', facebook: '', instagram: '' },
+      site: { name: 'ACBU', tagline: 'The Broadcasting Unit of Ananda College', contactEmail: '', facebook: '', instagram: '' },
       hero: [
-        { eyebrow: 'Welcome', title: 'ACBU', text: 'Sample banner text. Edit or replace every slide from the admin panel (Home banner).', image: '' },
-        { eyebrow: 'Latest', title: 'Your latest highlight', text: 'Add as many banner slides as you like, each with its own photo.', image: '' }
+        { eyebrow: '', title: TAGLINE, text: '', image: '' },
+        { eyebrow: '', title: TAGLINE, text: '', image: '' }
       ],
       about: {
         introTitle: 'Our story',
         intro: 'This is sample text. Replace it from the admin panel with your introduction to ACBU: who you are, what you stand for and what members can expect.',
         quote: '“Replace this with the ACBU motto or a favourite line.”',
-        introImage: '',
+        photo1: '', photo2: '', photo3: '',
+        historyText: 'Replace this with the story of how ACBU began and how it has grown over the years. Write it as ordinary paragraphs. No bullets or timeline needed.',
         stats: [
           { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }, { value: '00', label: 'Edit in admin' }
-        ],
-        history: [
-          { year: '0000', title: 'Sample milestone', text: 'Replace this with the story of how ACBU began.' },
-          { year: '0000', title: 'Another milestone', text: 'Add important events and achievements over the years.' }
         ],
         masters: [{ name: 'Sample Master', role: 'Master in Charge', bio: 'Short bio goes here.', photo: '' }],
         officials: [
@@ -135,6 +136,11 @@
           { name: 'Sample Secretary', role: 'Secretary', photo: '' },
           { name: 'Sample Treasurer', role: 'Treasurer', photo: '' }
         ]
+      },
+      banners: { news: '', projects: '', sports: '', resources: '', leaderboard: '', compere: '', member: '' },
+      sports: {
+        scores: [{ id: uid(), sport: 'Cricket', status: 'Upcoming', home: 'Ananda College', away: 'Opponent', homeLogo: '', awayLogo: '', homeScore: '', awayScore: '', winner: 'None', result: '', date: today(), time: '', venue: 'Venue', note: 'Sample fixture. Edit scores, logos and recaps from the admin panel (ACBU Sports).', recap: '' }],
+        posts: [{ id: uid(), sport: 'Rugby', title: 'Sample sports headline', caption: 'Sample sports post. Add match reports, photos and stories from the admin panel.', image: '', link: '', date: today() }]
       },
       news: [{ id: uid(), caption: 'Sample post. Add your latest social media posts from the admin panel.', image: '', link: '', platform: 'Instagram', date: today() }],
       projects: [{ id: uid(), title: 'Sample Project', status: 'Ongoing', description: 'Describe the project, its goals and how members can get involved.', image: '', link: '' }],
@@ -156,12 +162,40 @@
     try { localStorage.setItem(KEY, JSON.stringify(db)); return true; }
     catch { toast('Storage is full. Remove some images or export a backup.'); return false; }
   }
+  function migrate() {
+    if (db.site && /^welcome to our community$/i.test(db.site.tagline || '')) db.site.tagline = TAGLINE;
+    if (!db.sports) db.sports = defaults().sports;
+    delete db.sports.videos;
+    db.banners = Object.assign(defaults().banners, db.banners || {});
+    (db.hero || []).forEach(sl => {
+      if (/^(welcome|latest)$/i.test(sl.eyebrow || '')) sl.eyebrow = '';
+      if (['ACBU', 'Your latest highlight'].includes(sl.title)) sl.title = TAGLINE;
+      if (/^(Sample banner text|Add as many banner slides)/.test(sl.text || '')) sl.text = '';
+    });
+    const a = db.about || (db.about = defaults().about);
+    if (a.historyText === undefined) {
+      const h = Array.isArray(a.history) ? a.history : [];
+      const sample = !h.length || h.every(x => x.year === '0000');
+      a.historyText = sample ? defaults().about.historyText : h.map(x => {
+        const head = [x.year, x.title].filter(Boolean).join(' – ');
+        return head && x.text ? head + ': ' + x.text : (head || x.text || '');
+      }).filter(Boolean).join('\n\n');
+    }
+    delete a.history;
+    if (a.photo1 === undefined) a.photo1 = a.introImage || '';
+    if (a.photo2 === undefined) a.photo2 = '';
+    if (a.photo3 === undefined) a.photo3 = '';
+    delete a.introImage;
+  }
   async function init() {
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
     if (!db || !db.crypto) {
       db = Object.assign(defaults(), db && db.about ? db : {});
       if (HAS_CRYPTO) await setupCrypto(DEFAULT_ADMIN_PASSWORD);
     }
+    if (db.site && /^welcome to our community$/i.test(db.site.tagline || '')) db.site.tagline = 'The Broadcasting Unit of Ananda College';
+    if (!db.sports) db.sports = defaults().sports;
+    migrate();
     save();
   }
 
@@ -189,11 +223,12 @@
   const routes = {
     about: { label: 'About', render: viewAbout },
     news: { label: 'News', render: viewNews },
-    compere: { label: 'Compere Requests', render: viewCompere },
     projects: { label: 'Projects', render: viewProjects },
-    member: { render: viewMember },
+    sports: { label: 'ACBU Sports', render: viewSports },
     resources: { label: 'ACBU Online Resources', auth: true, render: viewResources },
     leaderboard: { label: 'CDP Leaderboard', auth: true, render: viewLeaderboard },
+    compere: { label: 'Request Comperes', render: viewCompere },
+    member: { render: viewMember },
     admin: { render: viewAdmin }
   };
 
@@ -203,6 +238,7 @@
   function buildNav(active) {
     const m = member();
     const items = Object.entries(routes).filter(([k, r]) => r.label && (!r.auth || m));
+    $('#nav').classList.toggle('dense', items.length > 5);
     $('#nav').innerHTML = items.map(([k, r]) => `<a href="#${k}" class="${k === active ? 'active' : ''}">${esc(r.label)}</a>`).join('');
     const social = [['facebook', ICON_FB, 'Facebook'], ['instagram', ICON_IG, 'Instagram']]
       .filter(([k]) => db.site[k]).map(([k, svg, n]) => `<a class="social" href="${esc(safeUrl(db.site[k]))}" target="_blank" rel="noopener" aria-label="${n}">${svg}</a>`).join('');
@@ -212,6 +248,12 @@
     $('#navActions').innerHTML = social + (isAdmin() ? `<a class="act-link ${active === 'admin' ? 'active' : ''}" href="#admin">Admin</a>` : '') + acct;
     $('#navWrap').classList.remove('open');
     $('#navToggle').setAttribute('aria-expanded', 'false');
+    fitHeader();
+  }
+  function fitHeader() {
+    const h = $('.site-header'), inner = $('.header-inner');
+    h.classList.remove('collapsed');
+    if (inner.scrollWidth > inner.clientWidth + 1) h.classList.add('collapsed');
   }
 
   function updateBrand() {
@@ -258,29 +300,32 @@
   }
 
   const secHead = (eyebrow, title, lead, h = 'h2') => `<div class="sec-head"><div class="eyebrow">${esc(eyebrow)}</div><${h}>${esc(title)}</${h}>${lead ? `<p class="lead">${esc(lead)}</p>` : ''}</div>`;
-  const pageTop = (eyebrow, title, lead) => `<div class="wrap">${secHead(eyebrow, title, lead, 'h1')}</div>`;
+  const BANNER_KEYS = { news: 'News', projects: 'Projects', sports: 'ACBU Sports', resources: 'ACBU Online Resources', leaderboard: 'CDP Leaderboard', compere: 'Request Comperes', member: 'Member Login' };
+  const pageTop = (eyebrow, title, lead, key) => key
+    ? `<section class="page-banner" ${safeImg(db.banners && db.banners[key]) ? `style="background-image:url('${esc(cssUrl(db.banners[key]))}')"` : ''}><div class="wrap"><h1 class="banner-title">${esc(db.site.tagline || TAGLINE)}</h1></div></section><div class="wrap page-intro">${secHead(eyebrow, title, lead, 'h2')}</div>`
+    : `<div class="wrap">${secHead(eyebrow, title, lead, 'h1')}</div>`;
   const photo = (src, name) => safeImg(src) ? `<img class="photo" src="${esc(src)}" alt="${esc(name)}" loading="lazy">` : `<div class="photo">${esc(initials(name))}</div>`;
 
   /* ---------- Views ---------- */
   function viewAbout() {
     const a = db.about;
-    const slides = db.hero.length ? db.hero : [{ eyebrow: '', title: db.site.name, text: db.site.tagline, image: '' }];
+    const slides = db.hero.length ? db.hero : [{ eyebrow: '', title: db.site.tagline || TAGLINE, text: '', image: '' }];
     const hero = `<section class="hero">
       ${slides.length > 1 ? `<div class="hero-dots-wrap wrap"><div class="hero-dots">${slides.map((s, i) => `<button class="hero-dot ${i === 0 ? 'active' : ''}" data-action="heroGo" data-i="${i}" aria-label="Slide ${i + 1}"></button>`).join('')}</div></div>` : ''}
       ${slides.map((s, i) => `<div class="hero-slide ${i === 0 ? 'active' : ''}" ${safeImg(s.image) ? `style="background-image:url('${esc(cssUrl(s.image))}')"` : ''}>
-        <div class="wrap hero-text">${s.eyebrow ? `<div class="eyebrow gold">${esc(s.eyebrow)}</div>` : ''}<h1>${esc(s.title)}</h1><p>${esc(s.text)}</p>
-        <div class="hero-btns"><a class="btn" href="#news">Latest news</a><a class="btn outline" href="#projects">Our projects</a></div></div></div>`).join('')}
+        <div class="wrap hero-text">${s.eyebrow ? `<div class="eyebrow gold">${esc(s.eyebrow)}</div>` : ''}<h1>${esc(s.title)}</h1>${s.text ? `<p>${esc(s.text)}</p>` : ''}
+        <div class="hero-btns"><a class="btn" href="#news">News</a><a class="btn outline" href="#projects">Our projects</a></div></div></div>`).join('')}
     </section>`;
 
     const intro = `<section class="sec"><div class="wrap split">
-      <div class="split-img" ${safeImg(a.introImage) ? `style="background-image:url('${esc(cssUrl(a.introImage))}')"` : ''}>${safeImg(a.introImage) ? '' : esc((db.site.name || 'A')[0])}</div>
+      <div class="collage">${[1, 2, 3].map(n => `<div class="ph ph${n}" ${safeImg(a['photo' + n]) ? `style="background-image:url('${esc(cssUrl(a['photo' + n]))}')"` : ''}>${safeImg(a['photo' + n]) ? '' : 'Photo ' + n}</div>`).join('')}</div>
       <div><div class="eyebrow">Introduction</div><h2>${esc(a.introTitle)}</h2><div class="prose">${esc(a.intro)}</div>${a.quote ? `<blockquote>${esc(a.quote)}</blockquote>` : ''}</div>
     </div></section>`;
 
     const stats = a.stats.length ? `<section class="band"><div class="wrap stats">${a.stats.map(s => `<div class="stat"><b>${esc(s.value)}</b><span>${esc(s.label)}</span></div>`).join('')}</div></section>` : '';
 
     const history = `<section class="sec"><div class="wrap">${secHead('History', 'How we got here')}
-      ${a.history.length ? a.history.map(h => `<div class="hist-row"><div class="hist-year">${esc(h.year)}</div><div><h3>${esc(h.title)}</h3><p>${esc(h.text)}</p></div></div>`).join('') : '<div class="empty">History coming soon.</div>'}</div></section>`;
+      ${a.historyText ? `<div class="prose history-text">${esc(a.historyText)}</div>` : '<div class="empty">History coming soon.</div>'}</div></section>`;
 
     const masters = `<section class="sec" style="background:#fff"><div class="wrap">${secHead('Guidance', 'Masters in charge')}
       ${a.masters.length ? `<div class="grid">${a.masters.map(m => `<div class="person">${photo(m.photo, m.name)}<h3>${esc(m.name)}</h3><div class="role">${esc(m.role)}</div><p>${esc(m.bio)}</p></div>`).join('')}</div>` : '<div class="empty">No masters listed yet.</div>'}</div></section>`;
@@ -293,10 +338,10 @@
 
   function viewNews() {
     const posts = [...db.news].sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    if (!posts.length) return pageTop('News', 'Latest from our socials') + `<div class="wrap page" style="padding-top:0"><div class="empty">No posts yet.</div></div>`;
+    if (!posts.length) return pageTop('News', 'Latest from our socials', '', 'news') + `<div class="wrap page" style="padding-top:0"><div class="empty">No posts yet.</div></div>`;
     const [first, ...rest] = posts;
     const link = p => p.link ? `<a class="post-link" href="${esc(safeUrl(p.link))}" target="_blank" rel="noopener">View original post &rarr;</a>` : '';
-    return pageTop('News', 'Latest from our socials', 'Our newest posts from social media, in one place.') + `<div class="wrap page" style="padding-top:0">
+    return pageTop('News', 'Latest from our socials', 'Our newest posts from social media, in one place.', 'news') + `<div class="wrap page" style="padding-top:0">
       <div class="feature">${safeImg(first.image) ? `<img class="f-img" src="${esc(first.image)}" alt="">` : '<div class="f-img"></div>'}
         <div class="f-body"><span class="tag">Latest · ${esc(first.platform)}</span><p>${esc(first.caption)}</p><span class="muted">${esc(fmtDate(first.date))}</span>${link(first)}</div></div>
       ${rest.length ? `<div class="grid">${rest.map(p => `<article class="card post">
@@ -307,7 +352,7 @@
 
   function viewCompere() {
     const m = member();
-    return pageTop('Compere Requests', 'Request a compere', 'Tell us about your event and the language you need. We will get back to you.') + `
+    return pageTop('Request Comperes', 'Request a compere', 'Tell us about your event and the language you need. We will get back to you.', 'compere') + `
     <div class="wrap page" style="padding-top:0"><div class="card" style="padding:34px">
       <form data-form="compere">
         <div class="row">
@@ -345,18 +390,18 @@
           <h3>${esc(p.title)}</h3><p>${esc(p.description)}</p>
           ${p.link ? `<a class="post-link" href="${esc(safeUrl(p.link))}" target="_blank" rel="noopener">Learn more &rarr;</a>` : ''}</div>
       </article>`).join('');
-    return pageTop('Projects', 'What we are working on', 'Our ongoing, upcoming and completed projects.') + `<div class="wrap page" style="padding-top:0">${cards ? `<div class="grid">${cards}</div>` : '<div class="empty">No projects yet.</div>'}</div>`;
+    return pageTop('Projects', 'What we are working on', 'Our ongoing, upcoming and completed projects.', 'projects') + `<div class="wrap page" style="padding-top:0">${cards ? `<div class="grid">${cards}</div>` : '<div class="empty">No projects yet.</div>'}</div>`;
   }
 
   function viewMember() {
     const m = member();
     if (m) {
-      return pageTop('Member portal', 'Welcome back') + `<div class="wrap page" style="padding-top:0"><div class="card welcome auth-box">
+      return pageTop('Member portal', 'Welcome back', '', 'member') + `<div class="wrap page" style="padding-top:0"><div class="card welcome auth-box">
         <div class="mark">${esc(initials(m.name))}</div><h2>Hello, ${esc(m.name)}</h2>
         <p class="muted">You are logged in as an approved ACBU member.</p>
         <div class="actions"><a class="btn maroon" href="#resources">ACBU Online Resources</a><a class="btn dark" href="#leaderboard">CDP Leaderboard</a><a class="btn ghost" href="#member" data-action="logout">Log out</a></div></div></div>`;
     }
-    return pageTop('Member portal', 'Log in or join ACBU', 'New accounts are reviewed and approved by an admin before they can log in.') + `
+    return pageTop('Member portal', 'Log in or join ACBU', 'New accounts are reviewed and approved by an admin before they can log in.', 'member') + `
     <div class="wrap page" style="padding-top:0"><div class="grid two" style="align-items:start">
       <div class="card" id="loginCard"><h2>Member login</h2>
         <form data-form="login">
@@ -372,17 +417,56 @@
     </div><p class="secure-note" style="text-align:center">🔒 Passwords are salted and hashed (PBKDF2) and your details are encrypted before they are stored.</p></div>`;
   }
 
+  /* ---------- Sports ---------- */
+  const STATUS_LABEL = { 'Full time': 'Result', Live: 'Live', Upcoming: 'Upcoming' };
+  const crest = (src, name) => safeImg(src) ? `<img class="team-logo" src="${esc(src)}" alt="" loading="lazy">` : `<span class="team-logo ph">${esc(initials(name))}</span>`;
+
+  function scoreCard(m) {
+    const st = String(m.status || 'Upcoming');
+    const done = st === 'Full time', showScore = st !== 'Upcoming';
+    const row = (side, name, lg, score) => `<div class="tm-row ${done && m.winner === side ? 'win' : ''}">${crest(lg, name)}<span class="tm-name">${esc(name)}</span>${showScore ? `<span class="tm-score">${esc(score || '–')}</span>` : ''}</div>`;
+    const foot = [fmtDate(m.date), m.time, m.venue].filter(Boolean).map(esc).join(' · ');
+    return `<article class="sc ${st === 'Live' ? 'is-live' : ''}">
+      <div class="sc-top"><span class="sc-st ${esc(st.toLowerCase().replace(/\s+/g, ''))}">${st === 'Live' ? '<i class="live-dot"></i>' : ''}${esc(STATUS_LABEL[st] || st)}</span><span>${esc(m.sport)}</span></div>
+      ${row('Home', m.home, m.homeLogo, m.homeScore)}${row('Away', m.away, m.awayLogo, m.awayScore)}
+      ${m.result ? `<div class="sc-result">${esc(m.result)}</div>` : ''}
+      ${foot ? `<div class="sc-foot">${foot}</div>` : ''}
+      ${m.note ? `<p class="sc-note">${esc(m.note)}</p>` : ''}
+      ${m.recap ? `<details class="sc-recap"><summary>Match recap</summary><div>${esc(m.recap)}</div></details>` : ''}
+    </article>`;
+  }
+
+  function viewSports() {
+    const sp = db.sports;
+    const order = { Live: 0, Upcoming: 1, 'Full time': 2 };
+    const scores = [...sp.scores].sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || (a.status === 'Upcoming' ? String(a.date).localeCompare(String(b.date)) : String(b.date).localeCompare(String(a.date))));
+    const posts = [...sp.posts].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const feat = posts.slice(0, 2), rest = posts.slice(2);
+    const head = p => p.title || p.caption, sub = p => p.title ? p.caption : '';
+    const wrapLink = (p, inner) => p.link ? `<a class="nf-link" href="${esc(safeUrl(p.link))}" target="_blank" rel="noopener">${inner}</a>` : inner;
+    const picture = p => safeImg(p.image) ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : esc(initials(p.sport));
+    const featHtml = p => `<article class="nf">${wrapLink(p, `<div class="nf-img">${picture(p)}<span class="nf-tag">${esc(p.sport)}</span></div><h3 class="nf-title">${esc(head(p))}</h3>`)}${sub(p) ? `<p class="nf-sub">${esc(sub(p))}</p>` : ''}<div class="nf-meta">${esc(fmtDate(p.date))}</div></article>`;
+    const listHtml = p => `<article class="nl">${wrapLink(p, `<div class="nl-img">${picture(p)}</div>`)}<div>${wrapLink(p, `<h4 class="nl-title">${esc(head(p))}</h4>`)}<div class="nf-meta">${esc(p.sport)} · ${esc(fmtDate(p.date))}</div></div></article>`;
+    return pageTop('Sports', 'ACBU Sports', 'Your one stop for all Ananda sports', 'sports') + `<div class="wrap page" style="padding-top:0">
+      <section class="latest"><span class="label-box">Latest updates</span>
+        ${scores.length ? `<div class="score-strip">${scores.map(scoreCard).join('')}</div>` : ''}
+        ${feat.length ? `<div class="feat-grid">${feat.map(featHtml).join('')}</div>` : ''}
+        ${rest.length ? `<div class="news-list">${rest.map(listHtml).join('')}</div>` : ''}
+        ${(!scores.length && !posts.length) ? '<div class="empty">Nothing here yet. Check back soon.</div>' : ''}
+      </section></div>`;
+  }
+
   function viewResources() {
     const cats = {};
     db.resources.forEach(r => { (cats[r.category || 'General'] ||= []).push(r); });
     const html = Object.entries(cats).map(([c, list]) => `<div class="res-group"><div class="eyebrow">${esc(c)}</div>
       <div class="grid">${list.map(r => `<div class="card res"><h3>${esc(r.title)}</h3><p>${esc(r.description)}</p>${r.link ? `<a class="btn small maroon" href="${esc(safeUrl(r.link))}" target="_blank" rel="noopener">Open</a>` : ''}</div>`).join('')}</div></div>`).join('');
-    return pageTop('Members only', 'ACBU Online Resources', 'Learning material and tools for members.') + `<div class="wrap page" style="padding-top:0">${html || '<div class="empty">No resources yet.</div>'}</div>`;
+    return pageTop('Members only', 'ACBU Online Resources', 'Learning material and tools for members.', 'resources') + `<div class="wrap page" style="padding-top:0">${html || '<div class="empty">No resources yet.</div>'}</div>`;
   }
 
   function viewLeaderboard() {
     const rows = [...db.leaderboard].sort((a, b) => b.points - a.points || b.events - a.events);
-    return pageTop('Members only', 'CDP Leaderboard', 'See how members rank.') + `<div class="wrap page" style="padding-top:0">${rows.length ? `<div class="table-wrap"><table>
+    return pageTop('Members only', 'CDP Leaderboard', 'See how members rank.', 'leaderboard') + `<div class="wrap page" style="padding-top:0">${rows.length ? `<div class="table-wrap"><table>
       <thead><tr><th>Rank</th><th>Name</th><th>Events</th><th>Points</th></tr></thead>
       <tbody>${rows.map((r, i) => `<tr class="${i === 0 ? 'top1' : ''}"><td><span class="rank-chip ${i < 3 ? 'r' + (i + 1) : ''}">${i + 1}</span></td><td>${esc(r.name)}</td><td>${esc(r.events)}</td><td class="pts">${esc(r.points)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">The leaderboard is empty.</div>'}</div>`;
   }
@@ -394,8 +478,6 @@
       fields: [{ k: 'eyebrow', l: 'Small heading above title' }, { k: 'title', l: 'Title' }, { k: 'text', l: 'Text', t: 'textarea' }, { k: 'image', l: 'Background photo', t: 'image' }] }],
     about: [
       { path: 'about.stats', title: 'Numbers band', noun: 'Number', blank: () => ({ value: '', label: '' }), label: 'label', fields: [{ k: 'value', l: 'Number (e.g. 80+)' }, { k: 'label', l: 'Label' }] },
-      { path: 'about.history', title: 'History', noun: 'Milestone', blank: () => ({ year: '', title: '', text: '' }), label: 'title',
-        fields: [{ k: 'year', l: 'Year' }, { k: 'title', l: 'Title' }, { k: 'text', l: 'Description', t: 'textarea' }] },
       { path: 'about.masters', title: 'Masters in charge', noun: 'Master', blank: () => ({ name: '', role: 'Master in Charge', bio: '', photo: '' }), label: 'name',
         fields: [{ k: 'name', l: 'Name' }, { k: 'role', l: 'Role' }, { k: 'bio', l: 'Short bio', t: 'textarea' }, { k: 'photo', l: 'Photo', t: 'image' }] },
       { path: 'about.officials', title: 'Board of officials', noun: 'Official', blank: () => ({ name: '', role: '', photo: '' }), label: 'name',
@@ -403,6 +485,20 @@
     ],
     news: [{ path: 'news', title: 'Social media posts', noun: 'Post', front: true, blank: () => ({ id: uid(), caption: '', image: '', link: '', platform: 'Instagram', date: today() }), label: 'caption',
       fields: [{ k: 'platform', l: 'Platform', t: 'select', o: PLATFORMS }, { k: 'date', l: 'Date', t: 'date' }, { k: 'caption', l: 'Short caption', t: 'textarea', max: 220 }, { k: 'image', l: 'Post image', t: 'image' }, { k: 'link', l: 'Link to original post (optional)', t: 'url' }] }],
+    sports: [
+      { path: 'sports.scores', title: 'Games: live scores, logos and post-game recaps', noun: 'Game', front: true, blank: () => ({ id: uid(), sport: '', status: 'Upcoming', home: 'Ananda College', away: '', homeLogo: '', awayLogo: '', homeScore: '', awayScore: '', winner: 'None', result: '', date: today(), time: '', venue: '', note: '', recap: '' }), label: 'away',
+        fields: [{ k: 'sport', l: 'Sport (e.g. Cricket, Rugby)' }, { k: 'status', l: 'Status', t: 'select', o: ['Upcoming', 'Live', 'Full time'] },
+          { k: 'home', l: 'Home team / school' }, { k: 'away', l: 'Away team / school' },
+          { k: 'homeLogo', l: 'Home school logo', t: 'image' }, { k: 'awayLogo', l: 'Away school logo', t: 'image' },
+          { k: 'homeScore', l: 'Home score (e.g. 314/1 (47.2))' }, { k: 'awayScore', l: 'Away score' },
+          { k: 'winner', l: 'Winner (bolds that team)', t: 'select', o: ['None', 'Home', 'Away'] },
+          { k: 'result', l: 'Result line (e.g. ANANDA WON BY 9 WICKETS)' },
+          { k: 'date', l: 'Date', t: 'date' }, { k: 'time', l: 'Time (e.g. 3:30 PM)' }, { k: 'venue', l: 'Venue' },
+          { k: 'note', l: 'Live update (short)', t: 'textarea', max: 240 },
+          { k: 'recap', l: 'Post-game recap / summary', t: 'textarea', rows: 6, max: 2000 }] },
+      { path: 'sports.posts', title: 'Sports posts (shown in the Latest updates feed)', noun: 'Post', front: true, blank: () => ({ id: uid(), sport: '', title: '', caption: '', image: '', link: '', date: today() }), label: 'title',
+        fields: [{ k: 'sport', l: 'Sport' }, { k: 'date', l: 'Date', t: 'date' }, { k: 'title', l: 'Headline', t: 'text' }, { k: 'caption', l: 'Short caption', t: 'textarea', max: 260 }, { k: 'image', l: 'Image', t: 'image' }, { k: 'link', l: 'Link (optional)', t: 'url' }] }
+    ],
     projects: [{ path: 'projects', title: 'Projects', noun: 'Project', blank: () => ({ id: uid(), title: '', status: 'Ongoing', description: '', image: '', link: '' }), label: 'title',
       fields: [{ k: 'title', l: 'Title' }, { k: 'status', l: 'Status', t: 'select', o: ['Upcoming', 'Ongoing', 'Completed'] }, { k: 'description', l: 'Description', t: 'textarea' }, { k: 'image', l: 'Image', t: 'image' }, { k: 'link', l: 'Link (optional)', t: 'url' }] }],
     resources: [{ path: 'resources', title: 'ACBU online resources', noun: 'Resource', blank: () => ({ id: uid(), title: '', category: 'General', description: '', link: '' }), label: 'title',
@@ -410,7 +506,7 @@
     leaderboard: [{ path: 'leaderboard', title: 'CDP leaderboard (ranked automatically by points)', noun: 'Entry', blank: () => ({ id: uid(), name: '', points: 0, events: 0 }), label: 'name',
       fields: [{ k: 'name', l: 'Name' }, { k: 'points', l: 'Points', t: 'number' }, { k: 'events', l: 'Events', t: 'number' }] }]
   };
-  const ADMIN_TABS = [['hero', 'Home banner'], ['about', 'About'], ['news', 'News'], ['projects', 'Projects'], ['resources', 'Resources'], ['leaderboard', 'CDP Leaderboard'], ['requests', 'Compere Requests'], ['members', 'Members'], ['settings', 'Settings']];
+  const ADMIN_TABS = [['hero', 'Home banner'], ['banners', 'Tab banners'], ['about', 'About'], ['news', 'News'], ['projects', 'Projects'], ['sports', 'ACBU Sports'], ['resources', 'Resources'], ['leaderboard', 'CDP Leaderboard'], ['requests', 'Compere Requests'], ['members', 'Members'], ['settings', 'Settings']];
 
   function fieldHtml(path, i, f, val) {
     const a = `data-path="${path}" ${i !== undefined ? `data-i="${i}" data-k="${f.k}"` : ''}`;
@@ -457,9 +553,14 @@
         ${fieldHtml('about.introTitle', undefined, { l: 'Heading' }, db.about.introTitle)}
         ${fieldHtml('about.quote', undefined, { l: 'Highlighted quote / motto' }, db.about.quote)}
         ${fieldHtml('about.intro', undefined, { l: 'Introduction to ACBU', t: 'textarea', rows: 8 }, db.about.intro)}
-        ${fieldHtml('about.introImage', undefined, { l: 'Introduction photo', t: 'image' }, db.about.introImage)}</div></div>` + sections.about.map(listEditor).join('');
+        ${[1, 2, 3].map(n => fieldHtml('about.photo' + n, undefined, { l: 'About photo ' + n, t: 'image' }, db.about['photo' + n])).join('')}
+        ${fieldHtml('about.historyText', undefined, { l: 'History (plain text, use blank lines for paragraphs)', t: 'textarea', rows: 10 }, db.about.historyText)}</div></div>` + sections.about.map(listEditor).join('');
     } else if (sections[t]) {
       body = sections[t].map(listEditor).join('');
+    } else if (t === 'banners') {
+      body = `<div class="a-section card"><h2>Banner image for each tab</h2>
+        <p class="muted">Use a wide photo (about 1600 × 500). Leave a tab empty to keep the maroon design. The About tab banner is edited under "Home banner".</p>
+        <div class="row">${Object.entries(BANNER_KEYS).map(([k, l]) => fieldHtml('banners.' + k, undefined, { l: l + ' banner', t: 'image' }, db.banners[k])).join('')}</div></div>`;
     } else if (t === 'requests') {
       const rows = [...adminCache.requests].reverse();
       body = `<div class="a-section card"><h2>Compere requests (${rows.length})</h2>` + (rows.length ? rows.map(({ r, p }) => {
@@ -573,7 +674,8 @@
     if (t.dataset.path && t.tagName === 'SELECT' && t.dataset.i !== undefined) { rerender(); return; }
     if (t.dataset.upload !== undefined && t.files && t.files[0]) {
       try {
-        const url = await fileToDataUrl(t.files[0], t.dataset.k === 'photo' ? 500 : 1400);
+        const k = t.dataset.k || ''; const isLogo = /logo/i.test(k);
+        const url = await fileToDataUrl(t.files[0], isLogo ? 240 : k === 'photo' ? 500 : 1600, isLogo);
         if (t.dataset.i !== undefined) get(t.dataset.path)[+t.dataset.i][t.dataset.k] = url; else setPath(t.dataset.path, url);
         if (save()) { rerender(); toast('Image added'); }
       } catch { toast('Could not read that image'); }
@@ -582,7 +684,7 @@
       try {
         const data = JSON.parse(await t.files[0].text());
         if (!data.site || !data.about || !data.crypto) throw new Error('bad');
-        db = Object.assign(defaults(), data); pubKeyCache = null; adminPriv = null; save();
+        db = Object.assign(defaults(), data); migrate(); pubKeyCache = null; adminPriv = null; save();
         toast('Backup imported. Log in again with that backup\'s admin password.'); location.hash = '#about'; rerender();
       } catch { toast('That file is not a valid ACBU backup'); }
     }
@@ -657,6 +759,8 @@
     $('#navToggle').setAttribute('aria-expanded', open);
   });
   window.addEventListener('hashchange', render);
+  window.addEventListener('resize', fitHeader);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitHeader);
 
   init().then(render);
 })();
